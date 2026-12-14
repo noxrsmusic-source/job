@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rohit weds Srishti — 3D Walkthrough Wedding Invitation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Great+Vibes&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- Three.js Import Map -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+
+  <!-- Background Music (Apna MP3 track assets/music.mp3 mein rakhein) -->
+  <audio id="bg-music" loop preload="auto">
+    <source src="assets/music.mp3" type="audio/mpeg" />
+  </audio>
+
+  <!-- Tall Scroll Track (Scroll Down = Walk Forward, Scroll Up = Walk Backward) -->
+  <div class="scroll-track" aria-hidden="true"></div>
+
+  <!-- Fixed Fullscreen 3D WebGL Canvas -->
+  <canvas id="webgl-canvas"></canvas>
+
+  <!-- =========================================================
+       1. TOP COMPACT HUD BAR
+  ========================================================== -->
+  <header class="hud-top">
+    <div class="crest-pill">
+      <strong>॥ शुभ विवाह ॥</strong>
+      <span class="desktop-only">Rohit weds Srishti</span>
+    </div>
+
+    <div class="hud-controls">
+      <button id="shower-petals-btn" type="button" class="petal-btn">🌸 Pushpa Varsha</button>
+      <button id="music-btn" type="button" class="audio-btn" aria-label="Toggle Music">♪ Music</button>
+    </div>
+  </header>
+
+  <!-- =========================================================
+       2. COMPACT NON-BLOCKING SCROLL PROMPT
+  ========================================================== -->
+  <div id="scroll-guide" class="scroll-guide">
+    <div class="guide-pill">
+      <span class="wheel-badge" aria-hidden="true">↓</span>
+      <div class="guide-texts">
+        <strong>Scroll Down to Move Forward</strong>
+        <small>Iron Gate khulega aur aap andar chalenge</small>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       3. TAP-TO-EXPAND BOTTOM STAGE BAR (MINIMIZED BY DEFAULT)
+  ========================================================== -->
+  <aside id="info-panel" class="info-panel minimized">
+    <div id="panel-tap-header" class="panel-header-row" role="button" tabindex="0" aria-expanded="false">
+      <div class="header-text-wrap">
+        <span id="zone-kicker" class="zone-kicker">ENTRY GATE • SWAGAT</span>
+        <h2 id="zone-title">Rohit weds Srishti</h2>
+      </div>
+      <button id="toggle-panel-btn" type="button" class="panel-toggle-btn" aria-label="Show or hide details">
+        ▲
+      </button>
+    </div>
+
+    <div class="panel-collapsible-body">
+      <p id="zone-desc">
+        Scroll down karte rahein—pehle Iron Gate khulega, phir Haldi, Sangeet, Shaadi aur Bhoj ke darshan honge.
+      </p>
+      <div id="zone-time" class="zone-time">14th – 15th Feb 2027 • Rajwada Palace, Jaipur</div>
+
+      <div class="panel-actions">
+        <a id="zone-cal" target="_blank" rel="noopener"
+           href="https://calendar.google.com/calendar/render?action=TEMPLATE&text=Rohit+weds+Srishti&dates=20270214T053000Z/20270215T183000Z&location=Rajwada+Palace+Jaipur"
+           class="outline-gold-btn">+ Calendar</a>
+        <button id="open-rsvp-btn" type="button" class="solid-gold-btn">WhatsApp RSVP</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- =========================================================
+       4. BOTTOM ROUTE PROGRESS DOCK (ALL 5 STAGES VISIBLE)
+  ========================================================== -->
+  <nav class="route-dock" aria-label="Wedding Route Stages">
+    <button class="dock-btn active" data-progress="0.00">🚪 Gate</button>
+    <button class="dock-btn" data-progress="0.25">🌼 Haldi</button>
+    <button class="dock-btn" data-progress="0.50">🎶 Sangeet</button>
+    <button class="dock-btn" data-progress="0.75">🔥 Shaadi</button>
+    <button class="dock-btn" data-progress="1.00">🥂 Bhoj</button>
+  </nav>
+
+  <!-- =========================================================
+       5. WHATSAPP RSVP MODAL
+  ========================================================== -->
+  <div id="rsvp-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <button id="close-rsvp-btn" type="button" class="modal-close" aria-label="Close">&times;</button>
+      <h3>Sadar Aamantran RSVP</h3>
+      <p>Apni upasthiti seedhe WhatsApp par confirm karein:</p>
+      <form id="rsvp-form" class="rsvp-form">
+        <input type="text" id="guest-name" placeholder="Aapka Poora Naam" required />
+        <select id="guest-side">
+          <option value="Var Paksha (Ladke Wale)">Var Paksha (Ladke Wale)</option>
+          <option value="Vadhu Paksha (Ladki Wale)">Vadhu Paksha (Ladki Wale)</option>
+        </select>
+        <select id="guest-count">
+          <option value="1 Guest">1 Guest</option>
+          <option value="2 Guests" selected>2 Guests</option>
+          <option value="3-4 Pariwar Sadasya">3–4 Pariwar Sadasya</option>
+          <option value="5+ Sampurna Pariwar">5+ Sampurna Pariwar</option>
+        </select>
+        <button type="submit" class="royal-gold-btn">Send RSVP via WhatsApp</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="script.js"></script>
+</body>
+</html>
