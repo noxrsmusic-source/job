@@ -1,11 +1,11 @@
-// Vercel / Lambda environment detect ke liye zaroori
+// Sabse pehle runtime env set karo taaki @sparticuz/chromium AL2023 libs (libnss3.so etc.) extract kare
 process.env.AWS_LAMBDA_JS_RUNTIME = process.env.AWS_LAMBDA_JS_RUNTIME || 'nodejs20.x';
 
 const express = require('express');
 const cors = require('cors');
 const os = require('os');
 const path = require('path');
-const { chromium: pwChromium } = require('playwright-core');
+const puppeteer = require('puppeteer-core');
 const serverlessChromium = require('@sparticuz/chromium');
 const { Readable } = require('stream');
 
@@ -20,6 +20,8 @@ const VALIDATE_FETCH_TIMEOUT = 5000;
 const MULTI_GRACE_MS = 6000;
 const CACHE_TTL = 10 * 60 * 1000;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const PROVIDERS = [
   { id: 'nxsha', name: 'Nxsha', priority: 1, timeout: 26000, urls(t,q){
@@ -161,39 +163,36 @@ function buildCookieHeader(cookies, targetUrl) {
   return matched.map(c => `${c.name}=${c.value}`).join('; ');
 }
 
-// ===== Browser: serverless chromium (FIXED for Vercel / libnss3.so) =====
+// ===== Browser: Puppeteer + @sparticuz/chromium =====
 let browserInstance = null;
 let browserPromise = null;
 
 async function getBrowser() {
-  if (browserInstance && browserInstance.isConnected()) return browserInstance;
+  if (browserInstance && browserInstance.connected) return browserInstance;
   if (browserPromise) return browserPromise;
 
   browserPromise = (async () => {
     try {
-      // GPU/SwiftShader disable (memory bachata hai, video sniffing ke liye zaroori nahi)
-      serverlessChromium.setGraphicsMode = false;
-
       const execPath = await serverlessChromium.executablePath();
       const tmp = os.tmpdir();
 
-      // @sparticuz/chromium AL2023 libs extract karta hai; unhe LD_LIBRARY_PATH me daalo
-      const libDirs = [
+      const ldPath = [
         path.join(tmp, 'al2023', 'lib'),
         path.join(tmp, 'al2023'),
+        path.join(tmp, 'al2', 'lib'),
+        path.join(tmp, 'al2'),
         path.join(tmp, 'lib'),
         tmp,
-      ];
-      const ldPath = [...libDirs, process.env.LD_LIBRARY_PATH || ''].filter(Boolean).join(':');
+        process.env.LD_LIBRARY_PATH || '',
+      ].filter(Boolean).join(':');
 
-      // Process env bhi set karo taaki child processes ko mile
       process.env.LD_LIBRARY_PATH = ldPath;
-      process.env.AWS_LAMBDA_JS_RUNTIME = process.env.AWS_LAMBDA_JS_RUNTIME || 'nodejs20.x';
 
-      // Duplicate/broken --headless args hatao, Playwright khud headless: true handle karega
-      const baseArgs = (serverlessChromium.args || []).filter(a => !String(a).startsWith('--headless'));
+      const baseArgs = (serverlessChromium.args || []).filter(
+        (a) => !String(a).startsWith('--headless')
+      );
 
-      browserInstance = await pwChromium.launch({
+      browserInstance = await puppeteer.launch({
         args: [
           ...baseArgs,
           '--no-sandbox',
@@ -203,6 +202,7 @@ async function getBrowser() {
           '--disable-blink-features=AutomationControlled',
           '--mute-audio',
           '--disable-popup-blocking',
+          '--lang=en-IN',
         ],
         executablePath: execPath,
         headless: true,
@@ -213,7 +213,7 @@ async function getBrowser() {
         },
       });
 
-      console.log('Browser launched: serverless chromium');
+      console.log('Browser launched: serverless chromium (Puppeteer)');
       return browserInstance;
     } finally {
       browserPromise = null;
@@ -495,20 +495,19 @@ async function validateCandidate(candidate, cookies) {
 
 async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
   const browser = await getBrowser();
-  const context = await browser.newContext({
-    userAgent: UA,
-    viewport: { width: 1280, height: 720 },
-    locale: 'en-IN',
-    timezoneId: 'Asia/Kolkata',
-    extraHTTPHeaders: {
-      'Accept-Language': 'en-IN,en;q=0.9,hi-IN;q=0.8,hi;q=0.7',
-      'sec-ch-ua': '"Microsoft Edge";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-      'sec-ch-ua-mobile': '?0',
-      'sec-ch-ua-platform': '"Windows"',
-    },
+  const context = await browser.createBrowserContext();
+  const page = await context.newPage();
+
+  await page.setUserAgent(UA);
+  await page.setViewport({ width: 1280, height: 720 });
+  await page.setExtraHTTPHeaders({
+    'Accept-Language': 'en-IN,en;q=0.9,hi-IN;q=0.8,hi;q=0.7',
+    'sec-ch-ua': '"Microsoft Edge";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
   });
 
-  await context.addInitScript(() => {
+  await page.evaluateOnNewDocument(() => {
     try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch (e) {}
     try {
       const fakeWin = () => {
@@ -522,7 +521,6 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
     try { window.prompt = () => null; } catch (e) {}
   });
 
-  const page = await context.newPage();
   const validStreams = [];
   const validSubtitles = [];
   const seenStreamUrls = new Set();
@@ -535,10 +533,15 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
   let anyHlsSubtitleTracks = [];
   let activeLabelHint = '';
 
-  context.on('page', async (popup) => {
-    if (popup === page) return;
-    setTimeout(() => popup.close().catch(() => {}), 2500);
-  });
+  const onTargetCreated = async (target) => {
+    try {
+      if (target.type() !== 'page') return;
+      const popup = await target.page();
+      if (!popup || popup === page) return;
+      setTimeout(() => popup.close().catch(() => {}), 2500);
+    } catch {}
+  };
+  browser.on('targetcreated', onTargetCreated);
 
   const addSubtitleCandidate = async (url, headers, pageUrl, label = '') => {
     if (!url) return;
@@ -576,7 +579,7 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
       pageUrl,
     };
 
-    const cookies = await context.cookies().catch(() => []);
+    const cookies = await page.cookies().catch(() => []);
     const valid = await validateCandidate(cand, cookies);
     pendingCandidates.delete(url);
 
@@ -608,46 +611,41 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
     }
   };
 
-  const attachListeners = (target) => {
-    target.on('response', async (res) => {
-      try {
-        const url = res.url();
-        const status = res.status();
-        if (status < 200 || status >= 400) return;
-        const ct = (res.headers()['content-type'] || '').toLowerCase();
-        let hdrs = {};
-        try { hdrs = await res.request().allHeaders(); } catch { hdrs = res.request().headers(); }
+  page.on('response', async (res) => {
+    try {
+      const url = res.url();
+      const status = res.status();
+      if (status < 200 || status >= 400) return;
+      const ct = (res.headers()['content-type'] || '').toLowerCase();
+      let hdrs = {};
+      try { hdrs = res.request().headers(); } catch { hdrs = {}; }
 
-        if (isSubtitleCandidate(url, ct)) { await addSubtitleCandidate(url, hdrs, targetUrl); return; }
-        const kind = isStreamCandidate(url, ct);
-        if (kind) { await addStreamCandidate(url, kind, hdrs, targetUrl); return; }
+      if (isSubtitleCandidate(url, ct)) { await addSubtitleCandidate(url, hdrs, targetUrl); return; }
+      const kind = isStreamCandidate(url, ct);
+      if (kind) { await addStreamCandidate(url, kind, hdrs, targetUrl); return; }
 
-        if (ct.includes('json')) {
-          const txt = await res.text().catch(() => '');
-          if (txt && txt.length < 800000) {
-            const streams = extractStreamsFromJsonText(txt, url);
-            for (const s of streams) await addStreamCandidate(s.url, s.kind, hdrs, targetUrl, s.label);
-            const subs = extractSubtitlesFromJsonText(txt, url);
-            for (const s of subs) await addSubtitleCandidate(s.url, hdrs, targetUrl, s.label);
-          }
+      if (ct.includes('json')) {
+        const txt = await res.text().catch(() => '');
+        if (txt && txt.length < 800000) {
+          const streams = extractStreamsFromJsonText(txt, url);
+          for (const s of streams) await addStreamCandidate(s.url, s.kind, hdrs, targetUrl, s.label);
+          const subs = extractSubtitlesFromJsonText(txt, url);
+          for (const s of subs) await addSubtitleCandidate(s.url, hdrs, targetUrl, s.label);
         }
-      } catch (e) {}
-    });
+      }
+    } catch (e) {}
+  });
 
-    target.on('request', (req) => {
-      try {
-        const url = req.url();
-        const rt = req.resourceType();
-        if (rt === 'media' || rt === 'xhr' || rt === 'fetch') {
-          const kind = isStreamCandidate(url, '');
-          if (kind) addStreamCandidate(url, kind, req.headers(), targetUrl).catch(() => {});
-        }
-      } catch (e) {}
-    });
-  };
-
-  attachListeners(page);
-  attachListeners(context);
+  page.on('request', (req) => {
+    try {
+      const url = req.url();
+      const rt = req.resourceType();
+      if (rt === 'media' || rt === 'xhr' || rt === 'fetch') {
+        const kind = isStreamCandidate(url, '');
+        if (kind) addStreamCandidate(url, kind, req.headers(), targetUrl).catch(() => {});
+      }
+    } catch (e) {}
+  });
 
   const effectiveTimeout = timeoutMs;
   const deadline = Date.now() + effectiveTimeout;
@@ -665,8 +663,21 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
 
     const tryClickPlayInFrames = async () => {
       for (const fr of page.frames()) {
-        await fr.locator('video').first().click({ timeout: 250 }).catch(() => {});
-        await fr.locator('.vjs-big-play-button, .jw-icon-playback, .plyr__control--overlaid, [class*="play" i], [aria-label*="play" i], button:has-text("Play")').first().click({ timeout: 250 }).catch(() => {});
+        try {
+          await fr.evaluate(() => {
+            const v = document.querySelector('video');
+            if (v) { try { v.click(); v.play?.().catch(() => {}); } catch {} }
+            const sel = '.vjs-big-play-button, .jw-icon-playback, .plyr__control--overlaid, [class*="play" i], [aria-label*="play" i], button';
+            const btns = document.querySelectorAll(sel);
+            for (const b of btns) {
+              const t = (b.textContent || '').toLowerCase();
+              const a = (b.getAttribute('aria-label') || '').toLowerCase();
+              if (b.matches('.vjs-big-play-button, .jw-icon-playback, .plyr__control--overlaid') || t.includes('play') || a.includes('play')) {
+                try { b.click(); } catch {}
+              }
+            }
+          });
+        } catch {}
       }
     };
 
@@ -674,23 +685,36 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
       for (const txt of targets) {
         if (nxshaTried.has(txt)) continue;
         try {
-          const exact = page.getByText(txt, { exact: true }).first();
-          if (await exact.isVisible({ timeout: 300 }).catch(() => false)) {
-            const box = await exact.boundingBox().catch(() => null);
-            if (!box || box.x < 340) {
-              await exact.click({ timeout: 800 }).catch(() => {});
-              return txt;
+          const clicked = await page.evaluate(({ txt }) => {
+            const lower = txt.toLowerCase();
+            const elements = Array.from(document.querySelectorAll('*'));
+            for (const el of elements) {
+              const ownText = (el.textContent || '').trim().toLowerCase();
+              if (ownText !== lower) continue;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+              const rect = el.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) continue;
+              if (rect.x < 340 && rect.width < 380) {
+                el.click();
+                return true;
+              }
             }
-          }
-          const locs = await page.getByText(txt, { exact: false }).all();
-          for (const loc of locs) {
-            if (!(await loc.isVisible().catch(() => false))) continue;
-            const box = await loc.boundingBox().catch(() => null);
-            if (box && box.x < 340 && box.width < 380) {
-              await loc.click({ timeout: 800 }).catch(() => {});
-              return txt;
+            for (const el of elements) {
+              const text = (el.textContent || '').trim().toLowerCase();
+              if (!text.includes(lower) || text.length > txt.length + 30) continue;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+              const rect = el.getBoundingClientRect();
+              if (rect.width === 0 || rect.height === 0) continue;
+              if (rect.x < 340 && rect.width < 380) {
+                el.click();
+                return true;
+              }
             }
-          }
+            return false;
+          }, { txt });
+          if (clicked) return txt;
         } catch {}
       }
       return null;
@@ -716,26 +740,43 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
         lastExtraAttempt = Date.now();
         let clickedAny = false;
         try {
-          const panelVisible = async () => await page.locator('text=Audio').first().isVisible({ timeout: 200 }).catch(() => false);
-          const openMenu = async () => {
-            if (await panelVisible()) return true;
-            const btns = await page.locator('button, [role="button"], svg').all();
-            for (let i = btns.length - 1; i >= 0; i--) {
-              const el = btns[i];
-              const box = await el.boundingBox().catch(() => null);
-              if (!box) continue;
-              if (box.x > 700 && box.y > 400) {
-                await el.click({ timeout: 300 }).catch(() => {});
-                await page.waitForTimeout(350);
-                if (await panelVisible()) return true;
+          const panelVisible = async () => await page.evaluate(() => {
+            const els = Array.from(document.querySelectorAll('*'));
+            for (const el of els) {
+              const t = (el.textContent || '').trim().toLowerCase();
+              if (t === 'audio' || t.startsWith('audio ')) {
+                const r = el.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) return true;
               }
             }
-            const gear = page.locator('[aria-label*="setting" i], [title*="setting" i], [aria-label*="audio" i], [title*="audio" i]');
-            if (await gear.first().isVisible({ timeout: 300 }).catch(() => false)) {
-              await gear.first().click({ timeout: 500 }).catch(() => {});
-              await page.waitForTimeout(450);
+            return false;
+          }).catch(() => false);
+
+          const openMenu = async () => {
+            if (await panelVisible()) return true;
+            const clickedBtn = await page.evaluate(() => {
+              const els = Array.from(document.querySelectorAll('button, [role="button"], svg'));
+              for (let i = els.length - 1; i >= 0; i--) {
+                const r = els[i].getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && r.x > 700 && r.y > 400) {
+                  els[i].click();
+                  return true;
+                }
+              }
+              return false;
+            }).catch(() => false);
+            if (clickedBtn) {
+              await sleep(350);
               if (await panelVisible()) return true;
             }
+            await page.evaluate(() => {
+              const sels = ['[aria-label*="setting" i]', '[title*="setting" i]', '[aria-label*="audio" i]', '[title*="audio" i]'];
+              for (const s of sels) {
+                const el = document.querySelector(s);
+                if (el) { el.click(); return; }
+              }
+            }).catch(() => {});
+            await sleep(450);
             return await panelVisible();
           };
 
@@ -748,11 +789,21 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
           for (const t of targets) {
             await openMenu();
             activeLabelHint = t.text;
-            const el = page.locator(`text="${t.text}"`).first();
-            if (await el.isVisible({ timeout: 400 }).catch(() => false)) {
-              await el.click({ timeout: 600 }).catch(() => {});
+            const clicked = await page.evaluate(({ text }) => {
+              const lower = text.toLowerCase();
+              const els = Array.from(document.querySelectorAll('*'));
+              for (const el of els) {
+                const txt = (el.textContent || '').trim().toLowerCase();
+                if (txt === lower) {
+                  const r = el.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) { el.click(); return true; }
+                }
+              }
+              return false;
+            }, { text: t.text }).catch(() => false);
+            if (clicked) {
               clickedAny = true;
-              await page.waitForTimeout(t.wait);
+              await sleep(t.wait);
               await tryClickPlayInFrames().catch(() => {});
             }
             activeLabelHint = '';
@@ -768,7 +819,7 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
           if (clicked) {
             nxshaTried.add(clicked);
             activeLabelHint = clicked;
-            await page.waitForTimeout(2600);
+            await sleep(2600);
             await tryClickPlayInFrames().catch(() => {});
             activeLabelHint = '';
             if (nxshaTried.size >= 3 || Date.now() - start > 19000) {
@@ -782,7 +833,7 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
         }
       }
 
-      await page.waitForTimeout(450).catch(() => {});
+      await sleep(450);
     }
 
     if (!validStreams.length) {
@@ -836,6 +887,7 @@ async function sniffProviderUrl(provider, targetUrl, timeoutMs) {
     console.log(`[${provider.id}] ERROR: ${e.message}`);
     return null;
   } finally {
+    browser.off('targetcreated', onTargetCreated);
     await page.close().catch(() => {});
     await context.close().catch(() => {});
   }
@@ -1220,7 +1272,6 @@ app.get('/api/proxy', async (req, res) => {
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 
-// Local dev ke liye (Vercel pe ye block skip hoga)
 if (require.main === module) {
   app.listen(PORT, () => console.log(`Backend running: http://localhost:${PORT}`));
 }
