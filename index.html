@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RX Direct Stream Player — Multi Server</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script src="https://cdn.dashjs.org/latest/modern/umd/dash.all.min.js"></script>
+<style>
+  :root{
+    --bg:#0b0b10;--card:#14141c;--card2:#1b1b26;--border:#2a2a38;
+    --text:#e8e8f0;--muted:#8b8ba0;--accent:#e50914;--ok:#2ecc71;--warn:#f39c12;--err:#e74c3c;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+  [hidden]{display:none!important}
+
+  .app{display:grid;grid-template-columns:270px 1fr;min-height:100vh}
+  .sidebar{background:var(--card);border-right:1px solid var(--border);padding:14px;display:flex;flex-direction:column;gap:10px;max-height:100vh;overflow-y:auto}
+  .sidebar-head{display:flex;justify-content:space-between;align-items:center}
+  .sidebar h2{margin:0;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  .sidebar-head button{background:var(--card2);border:1px solid var(--border);color:var(--text);border-radius:8px;width:30px;height:30px;cursor:pointer}
+  .server-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 12px;background:var(--card2);border:1px solid var(--border);border-radius:10px;color:var(--text);cursor:pointer;font-size:13px;text-align:left;transition:all .15s}
+  .server-btn:hover{border-color:#555}
+  .server-btn.active{border-color:var(--accent);background:rgba(229,9,20,.12)}
+  .server-btn.fetching{border-color:var(--warn);background:rgba(243,156,18,.1)}
+  .server-btn.available{border-color:rgba(46,204,113,.5)}
+  .server-btn.failed{opacity:.6}
+  .srv-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .srv-meta{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto}
+  .status-txt{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+  .dot{width:9px;height:9px;border-radius:50%;background:#666;flex:0 0 auto}
+  .dot.fetching{background:var(--warn);animation:pulse 1s infinite}
+  .dot.available{background:var(--ok)}
+  .dot.failed{background:var(--err)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+
+  .main{padding:16px;display:flex;flex-direction:column;gap:14px;min-width:0}
+  .form-card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+  .field{display:flex;flex-direction:column;gap:5px;flex:1;min-width:110px}
+  .field label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  .field input,.field select{background:var(--card2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:10px 12px;font-size:14px;outline:none;width:100%}
+  .field input:focus,.field select:focus{border-color:var(--accent)}
+  button.primary{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 18px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap}
+  button.primary:hover{background:#ff1a25}
+  button.primary:disabled{opacity:.6;cursor:wait}
+
+  .player-card{background:#000;border:1px solid var(--border);border-radius:14px;overflow:hidden;position:relative}
+  .video-wrap{position:relative;width:100%;aspect-ratio:16/9;background:#000}
+  video{width:100%;height:100%;display:block;background:#000}
+
+  .overlay{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;text-align:center;background:rgba(5,5,10,.82);backdrop-filter:blur(4px);transition:opacity .2s}
+  .overlay.hidden{display:none}
+  .spinner{width:44px;height:44px;border-radius:50%;border:3px solid rgba(255,255,255,.15);border-top-color:var(--accent);animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .overlay-title{font-size:17px;font-weight:600;letter-spacing:.01em}
+  .overlay-server{display:inline-flex;align-items:center;gap:8px;background:var(--card2);border:1px solid var(--border);padding:6px 14px;border-radius:999px;font-size:13px;color:var(--text)}
+  .overlay-server .dot{width:8px;height:8px}
+  .overlay-sub{font-size:12px;color:var(--muted)}
+
+  .track-bar{display:flex;flex-wrap:wrap;gap:10px;padding:10px 14px;border-top:1px solid var(--border);background:var(--card)}
+  .track-item{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+  .track-item select{background:var(--card2);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:5px 8px;font-size:12px;outline:none;max-width:240px}
+
+  .status-bar{padding:9px 14px;border-top:1px solid var(--border);background:var(--card);display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
+  .status-left{display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #statusText{color:var(--text)}
+  .badge{background:var(--card2);border:1px solid var(--border);padding:2px 8px;border-radius:6px;font-size:11px}
+
+  #fsBtn{position:absolute;top:12px;right:12px;z-index:8;background:rgba(0,0,0,.65);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:12px;backdrop-filter:blur(4px)}
+  #fsBtn:hover{background:rgba(229,9,20,.85);border-color:transparent}
+
+  .log-box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px 12px;max-height:150px;overflow-y:auto;font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);display:flex;flex-direction:column;gap:3px}
+  .log-box b{color:var(--text)}
+
+  @media(max-width:768px){
+    .app{grid-template-columns:1fr}
+    .sidebar{max-height:190px;border-right:0;border-bottom:1px solid var(--border)}
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <h2>Servers</h2>
+      <button id="resetStatusBtn" type="button" title="Reset server status">↻</button>
+    </div>
+    <div id="serverList" style="display:flex;flex-direction:column;gap:8px"></div>
+  </aside>
+
+  <main class="main">
+    <div class="form-card">
+      <div class="field" style="flex:0 0 105px">
+        <label for="typeSel">Type</label>
+        <select id="typeSel">
+          <option value="movie">Movie</option>
+          <option value="tv">TV</option>
+          <option value="anime">Anime (AniList)</option>
+          <option value="anime-mal">Anime (MAL)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label id="idLabel" for="idInput">TMDB ID</label>
+        <input id="idInput" type="text" inputmode="numeric" placeholder="27205" value="27205" autocomplete="off" />
+      </div>
+
+      <div class="field" id="seasonField" style="flex:0 0 80px" hidden>
+        <label for="seasonInput">Season</label>
+        <input id="seasonInput" type="number" min="1" value="1" />
+      </div>
+
+      <div class="field" id="episodeField" style="flex:0 0 80px" hidden>
+        <label for="episodeInput">Episode</label>
+        <input id="episodeInput" type="number" min="1" value="1" />
+      </div>
+
+      <div class="field" style="flex:0 0 105px">
+        <label for="audioSel">Audio</label>
+        <select id="audioSel">
+          <option value="hindi" selected>Hindi</option>
+          <option value="en">English</option>
+          <option value="tamil">Tamil</option>
+        </select>
+      </div>
+
+      <button class="primary" id="playBtn" type="button">▶ Play Direct</button>
+    </div>
+
+    <div class="player-card" id="playerCard">
+      <div class="video-wrap">
+        <video id="video" controls playsinline></video>
+
+        <div class="overlay" id="overlay">
+          <div class="spinner" id="spinner"></div>
+          <div class="overlay-title" id="overlayTitle">Ready to Fetch</div>
+          <div class="overlay-server" id="overlayServer" hidden>
+            <span class="dot fetching"></span>
+            <span id="overlayServerName">VidRift</span>
+          </div>
+          <div class="overlay-sub" id="overlaySub">ID daalo aur Play dabao</div>
+        </div>
+
+        <button id="fsBtn" type="button">⛶ Fullscreen</button>
+      </div>
+
+      <div class="track-bar" id="trackBar" hidden>
+        <div class="track-item">
+          <span>Audio / Language:</span>
+          <select id="streamTrackSel"></select>
+        </div>
+        <div class="track-item">
+          <span>Subtitles:</span>
+          <select id="subtitleTrackSel">
+            <option value="-1">Off</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="status-bar">
+        <div class="status-left">
+          <span id="statusText">Idle</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="badge" id="providerBadge" hidden>—</span>
+          <span class="badge" id="kindBadge" hidden>—</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="log-box" id="logBox"></div>
+  </main>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const BACKEND = 'http://localhost:4000';
+  const $ = s => document.querySelector(s);
+
+  const els = {
+    serverList: $('#serverList'),
+    resetStatusBtn: $('#resetStatusBtn'),
+    typeSel: $('#typeSel'),
+    idLabel: $('#idLabel'),
+    idInput: $('#idInput'),
+    seasonField: $('#seasonField'), seasonInput: $('#seasonInput'),
+    episodeField: $('#episodeField'), episodeInput: $('#episodeInput'),
+    audioSel: $('#audioSel'),
+    playBtn: $('#playBtn'),
+    playerCard: $('#playerCard'),
+    video: $('#video'),
+    overlay: $('#overlay'),
+    spinner: $('#spinner'),
+    overlayTitle: $('#overlayTitle'),
+    overlayServer: $('#overlayServer'),
+    overlayServerName: $('#overlayServerName'),
+    overlaySub: $('#overlaySub'),
+    trackBar: $('#trackBar'),
+    streamTrackSel: $('#streamTrackSel'),
+    subtitleTrackSel: $('#subtitleTrackSel'),
+    fsBtn: $('#fsBtn'),
+    statusText: $('#statusText'),
+    providerBadge: $('#providerBadge'),
+    kindBadge: $('#kindBadge'),
+    logBox: $('#logBox'),
+  };
+
+  const PROVIDERS = [
+  { id: 'nxsha',       name: 'Nxsha' },        // 8 languages, DASH
+  { id: 'vidrift',     name: 'VidRift' },      // HLS, fast
+  { id: 'vidnest',     name: 'VidNest' },      // works
+  { id: 'vidsrcbuzz',  name: 'VidSrc.buzz' },  // HLS
+  { id: 'moviepire',   name: 'MoviePire' },    // MP4
+  { id: 'zxcstream',   name: 'ZXCStream' },    // failing
+  { id: 'vidbolt',     name: 'VidBolt' },      // failing
+  { id: 'embedmaster', name: 'EmbedMaster' },  // failing
+  { id: 'bingeapi',    name: 'BingeAPI' },     // failing
+  { id: 'apiplayer',   name: 'APIPlayer' },    // failing
+  { id: 'vidsrcsh',    name: 'VidSrc.sh' },    // failing
+  { id: 'vidlux',      name: 'VidLux' },       // failing
+];
+
+  const TYPE_META = {
+    movie:       { label: 'TMDB Movie ID',   ph: '27205' },
+    tv:          { label: 'TMDB TV Show ID', ph: '1399' },
+    anime:       { label: 'AniList ID',      ph: '16498' },
+    'anime-mal': { label: 'MyAnimeList ID',  ph: '53149' },
+  };
+
+  const serverState = new Map();
+  PROVIDERS.forEach(p => serverState.set(p.id, 'idle'));
+
+  let hls = null;
+  let dashPlayer = null;
+  let currentProviderId = null;
+  let currentResolvedData = null;
+  let currentStreams = [];
+  let currentSubtitles = [];
+  let hlsAudioTracks = [];
+  let hlsSubtitleTracks = [];
+  let dashAudioTracks = [];
+  let playSessionToken = 0;
+  let hlsLoadToken = 0;
+  let stallTimer = null;
+  let fetchAbortCtrl = null;
+  let lastTime = 0;
+  let preferredAudio = 'hindi';
+  let currentStreamIndex = 0;
+  let triedStreamIndexes = new Set();
+
+  function log(msg, isBold = false) {
+    const d = document.createElement('div');
+    const time = new Date().toLocaleTimeString();
+    if (isBold) d.innerHTML = `[${time}] <b>${escapeHtml(msg)}</b>`;
+    else d.textContent = `[${time}] ${msg}`;
+    els.logBox.appendChild(d);
+    els.logBox.scrollTop = els.logBox.scrollHeight;
+  }
+  function escapeHtml(s){ return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+  function showOverlay({ title, serverName = null, sub = '', spinner = true, serverDot = 'fetching' }) {
+    els.overlay.classList.remove('hidden');
+    els.overlayTitle.textContent = title || 'Fetching Stream...';
+    els.overlaySub.textContent = sub || '';
+    els.spinner.style.display = spinner ? 'block' : 'none';
+    if (serverName) {
+      els.overlayServer.hidden = false;
+      els.overlayServerName.textContent = serverName;
+      els.overlayServer.querySelector('.dot').className = 'dot ' + serverDot;
+    } else {
+      els.overlayServer.hidden = true;
+    }
+  }
+  function hideOverlay() { els.overlay.classList.add('hidden'); }
+  function setStatus(text) { els.statusText.textContent = text; }
+
+  function setBadges(providerName, kind) {
+    if (providerName) { els.providerBadge.hidden = false; els.providerBadge.textContent = providerName; }
+    else els.providerBadge.hidden = true;
+    if (kind) { els.kindBadge.hidden = false; els.kindBadge.textContent = kind.toUpperCase(); }
+    else els.kindBadge.hidden = true;
+  }
+
+  function renderServers() {
+    els.serverList.innerHTML = '';
+    PROVIDERS.forEach(p => {
+      const st = serverState.get(p.id) || 'idle';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.id = p.id;
+      btn.className = 'server-btn';
+      if (st === 'fetching') btn.classList.add('fetching');
+      if (st === 'available') btn.classList.add('available');
+      if (st === 'failed') btn.classList.add('failed');
+      if (currentProviderId === p.id) btn.classList.add('active');
+
+      let label = 'ready';
+      if (st === 'fetching') label = 'fetching';
+      else if (st === 'available') label = 'available';
+      else if (st === 'failed') label = 'failed';
+
+      btn.innerHTML = `
+        <span class="srv-name">${p.name}</span>
+        <span class="srv-meta">
+          <span class="dot ${st === 'idle' ? '' : st}"></span>
+          <span class="status-txt">${label}</span>
+        </span>`;
+      btn.title = `${p.name} — ${label}`;
+      btn.addEventListener('click', () => startFlow({ startFromProvider: p.id }));
+      els.serverList.appendChild(btn);
+    });
+  }
+  function setServerStatus(id, status) { serverState.set(id, status); renderServers(); }
+  function resetAllServerStatus() { PROVIDERS.forEach(p => serverState.set(p.id, 'idle')); renderServers(); }
+
+  function updateTypeUI() {
+    const t = els.typeSel.value;
+    const m = TYPE_META[t] || TYPE_META.movie;
+    els.idLabel.textContent = m.label;
+    els.idInput.placeholder = m.ph;
+    els.seasonField.hidden = (t !== 'tv');
+    els.episodeField.hidden = !(t === 'tv' || t === 'anime' || t === 'anime-mal');
+  }
+
+  function stopHls() {
+    if (hls) {
+      try { hls.stopLoad(); } catch {}
+      try { hls.detachMedia(); } catch {}
+      try { hls.destroy(); } catch {}
+      hls = null;
+    }
+  }
+
+  function stopDash() {
+    if (dashPlayer) {
+      try { dashPlayer.reset(); } catch {}
+      dashPlayer = null;
+    }
+  }
+
+  function destroyPlayer() {
+    if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+    if (fetchAbortCtrl) { try { fetchAbortCtrl.abort(); } catch {} fetchAbortCtrl = null; }
+    stopHls();
+    stopDash();
+    lastTime = 0;
+    try {
+      els.video.pause();
+      els.video.removeAttribute('src');
+      els.video.load();
+      els.video.querySelectorAll('track').forEach(t => t.remove());
+    } catch {}
+  }
+
+  function tryNextSubStreamOrProvider(reason) {
+    log(`Stream issue (${reason}). Trying next available stream...`);
+    if (currentStreams.length > 1) {
+      for (let i = 0; i < currentStreams.length; i++) {
+        if (!triedStreamIndexes.has(i) && i !== currentStreamIndex) {
+          triedStreamIndexes.add(i);
+          currentStreamIndex = i;
+          const s = currentStreams[i];
+          log(`Trying sub-stream: ${s.label || ('Source ' + (i + 1))}`);
+          hlsAudioTracks = s.hlsAudioTracks || [];
+          loadHlsOrVideo(s.proxyUrl, s.kind || currentResolvedData.kind, 0, true, hlsAudioTracks);
+          return;
+        }
+      }
+    }
+
+    if (currentProviderId) setServerStatus(currentProviderId, 'failed');
+    const idx = PROVIDERS.findIndex(p => p.id === currentProviderId);
+    const next = PROVIDERS[idx + 1];
+    if (next) startFlow({ startFromProvider: next.id, silentReset: true });
+    else showOverlay({ title: 'Stream Stalled', sub: 'Koi aur server available nahi mila', spinner: false });
+  }
+
+  function scheduleStallFallback(loadToken) {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      if (loadToken !== hlsLoadToken) return;
+      if (!currentProviderId) return;
+      const v = els.video;
+      if (v.paused || v.ended || v.seeking) { scheduleStallFallback(loadToken); return; }
+
+      let bufferedAhead = false;
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.end(i) > v.currentTime + 0.5) { bufferedAhead = true; break; }
+      }
+      if (bufferedAhead && v.readyState >= 3) { scheduleStallFallback(loadToken); return; }
+
+      if (v.currentTime > lastTime + 0.2) {
+        lastTime = v.currentTime;
+        scheduleStallFallback(loadToken);
+        return;
+      }
+
+      tryNextSubStreamOrProvider('watchdog-stall');
+    }, 30000);
+  }
+
+  async function resolveFromProvider(provider, params) {
+    const url = `${BACKEND}/api/resolve?${params.toString()}&provider=${encodeURIComponent(provider.id)}`;
+    fetchAbortCtrl = new AbortController();
+    const abortTimer = setTimeout(() => { try { fetchAbortCtrl.abort(); } catch {} }, 38000);
+    try {
+      const res = await fetch(url, { signal: fetchAbortCtrl.signal, cache: 'no-store' });
+      clearTimeout(abortTimer);
+      const data = await res.json().catch(() => ({ ok: false, error: 'Invalid JSON' }));
+      return { ok: res.ok && data.ok === true, data };
+    } catch (e) {
+      clearTimeout(abortTimer);
+      return { ok: false, data: { ok: false, error: e.name === 'AbortError' ? 'timeout' : e.message } };
+    } finally {
+      fetchAbortCtrl = null;
+    }
+  }
+
+  function populateTrackSelectors() {
+    els.trackBar.hidden = false;
+
+    const audioOptions = [];
+
+    const activeHlsAudios = (hls && hls.audioTracks && hls.audioTracks.length)
+      ? hls.audioTracks.map((t, idx) => ({
+          idx,
+          name: (hlsAudioTracks[idx] && hlsAudioTracks[idx].name) || t.name || t.lang || ('Audio ' + (idx + 1)),
+          lang: (hlsAudioTracks[idx] && hlsAudioTracks[idx].language) || t.lang || ''
+        }))
+      : (!dashPlayer ? hlsAudioTracks.map((t, idx) => ({
+          idx,
+          name: t.name || t.rawName || ('Audio ' + (idx + 1)),
+          lang: t.language || ''
+        })) : []);
+
+    if (activeHlsAudios.length > 0) {
+      activeHlsAudios.forEach(a => {
+        audioOptions.push({
+          value: 'hls:' + a.idx,
+          label: `Audio: ${a.name}${a.lang ? ' (' + a.lang + ')' : ''}`
+        });
+      });
+    }
+
+    if (dashPlayer && dashAudioTracks.length > 0) {
+      dashAudioTracks.forEach((t, idx) => {
+        const name = (t.labels && t.labels[0] && t.labels[0].text) || t.lang || ('Audio ' + (idx + 1));
+        const lang = t.lang || '';
+        audioOptions.push({
+          value: 'dash:' + idx,
+          label: `Audio: ${name}${lang ? ' (' + lang + ')' : ''}`
+        });
+      });
+    }
+
+    if (currentStreams.length > 0) {
+      currentStreams.forEach((s, idx) => {
+        const lbl = s.label || (idx === 0 ? 'Default' : `Source ${idx + 1}`);
+        audioOptions.push({
+          value: 'stream:' + idx,
+          label: `Language: ${lbl}`
+        });
+      });
+    }
+
+    els.streamTrackSel.innerHTML = '';
+    audioOptions.forEach(o => {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      els.streamTrackSel.appendChild(opt);
+    });
+
+    const pref = preferredAudio.toLowerCase();
+    if (activeHlsAudios.length > 0 && hls) {
+      const match = activeHlsAudios.find(a =>
+        (a.name || '').toLowerCase().includes(pref) || (a.lang || '').toLowerCase().startsWith(pref.slice(0, 2))
+      );
+      if (match) {
+        try { hls.audioTrack = match.idx; } catch {}
+        els.streamTrackSel.value = 'hls:' + match.idx;
+        log(`Preferred audio selected: ${match.name}`);
+      } else {
+        try {
+          const cur = hls.audioTrack;
+          if (cur >= 0 && activeHlsAudios[cur]) els.streamTrackSel.value = 'hls:' + cur;
+        } catch {}
+      }
+    } else if (dashPlayer && dashAudioTracks.length > 0) {
+      const matchIdx = dashAudioTracks.findIndex(t => {
+        const s = `${(t.labels && t.labels[0] && t.labels[0].text) || ''} ${t.lang || ''}`.toLowerCase();
+        return s.includes(pref) || s.includes(pref.slice(0, 2));
+      });
+      if (matchIdx >= 0) {
+        try {
+          const track = dashAudioTracks[matchIdx];
+          dashPlayer.setCurrentTrack(track);
+          els.streamTrackSel.value = 'dash:' + matchIdx;
+        } catch {}
+      } else if (currentStreams.length > 0) {
+        els.streamTrackSel.value = 'stream:' + currentStreamIndex;
+      }
+    } else if (currentStreams.length > 0) {
+      const hindiIdx = currentStreams.findIndex(s => {
+        const lbl = (s.label || '').toLowerCase();
+        return (/hindi|castvid/i.test(lbl)) && !/tamil/i.test(lbl);
+      });
+      const selIdx = hindiIdx >= 0 ? hindiIdx : currentStreamIndex;
+      els.streamTrackSel.value = 'stream:' + selIdx;
+    }
+
+    els.subtitleTrackSel.innerHTML = '<option value="-1">Off</option>';
+
+    const activeHlsSubs = (hls && hls.subtitleTracks && hls.subtitleTracks.length)
+      ? hls.subtitleTracks.map((t, idx) => ({
+          idx,
+          name: (hlsSubtitleTracks[idx] && hlsSubtitleTracks[idx].name) || t.name || t.lang || ('Subtitle ' + (idx + 1))
+        }))
+      : (!dashPlayer ? hlsSubtitleTracks.map((t, idx) => ({
+          idx,
+          name: t.name || t.rawName || ('Subtitle ' + (idx + 1))
+        })) : []);
+
+    activeHlsSubs.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = 'hls:' + s.idx;
+      opt.textContent = `HLS: ${s.name}`;
+      els.subtitleTrackSel.appendChild(opt);
+    });
+
+    currentSubtitles.forEach((sub, idx) => {
+      const opt = document.createElement('option');
+      opt.value = 'ext:' + idx;
+      opt.textContent = sub.label || ('Subtitle ' + (idx + 1));
+      els.subtitleTrackSel.appendChild(opt);
+    });
+
+    els.subtitleTrackSel.value = '-1';
+  }
+
+  function applyExternalSubtitle(subIndex) {
+    els.video.querySelectorAll('track[data-ext="1"]').forEach(t => t.remove());
+    if (subIndex < 0 || !currentSubtitles[subIndex]) return;
+    const sub = currentSubtitles[subIndex];
+    const track = document.createElement('track');
+    track.kind = 'subtitles';
+    track.label = sub.label || 'Subtitle';
+    track.srclang = sub.lang || 'en';
+    track.src = sub.proxyUrl;
+    track.dataset.ext = '1';
+    track.default = true;
+    els.video.appendChild(track);
+    track.mode = 'showing';
+  }
+
+  function loadHlsOrVideo(proxyUrl, kind, savedTime = 0, wasPlaying = false, initialHlsAudioTracks = null, initialHlsSubtitleTracks = null) {
+    hlsLoadToken++;
+    const loadToken = hlsLoadToken;
+
+    stopHls();
+    stopDash();
+    if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+    lastTime = 0;
+    dashAudioTracks = [];
+
+    if (Array.isArray(initialHlsAudioTracks)) hlsAudioTracks = initialHlsAudioTracks;
+    if (Array.isArray(initialHlsSubtitleTracks)) hlsSubtitleTracks = initialHlsSubtitleTracks;
+
+    try {
+      els.video.pause();
+      els.video.removeAttribute('src');
+      els.video.load();
+      els.video.querySelectorAll('track[data-ext="1"]').forEach(t => t.remove());
+    } catch {}
+
+    showOverlay({
+      title: 'Loading Stream...',
+      serverName: PROVIDERS.find(p => p.id === currentProviderId)?.name || currentProviderId,
+      sub: 'Language/Track load ho raha hai...',
+      spinner: true,
+      serverDot: 'available'
+    });
+
+    // ===== DASH branch =====
+// ===== DASH branch =====
+if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
+  let dashReadyDone = false;
+  let dashNoVideoTriggered = false;
+
+  const handleNoVideo = (why) => {
+    if (dashNoVideoTriggered) return;
+    dashNoVideoTriggered = true;
+    log(`DASH: video track sach me nahi hai (${why}), next source try kar rahe hain...`);
+    try { if (dashPlayer) { dashPlayer.reset(); dashPlayer = null; } } catch {}
+    tryNextSubStreamOrProvider('no-video-track');
+  };
+
+  try {
+    dashPlayer = dashjs.MediaPlayer().create();
+
+    // Pehle hin try karo (Nxsha Hindi ke liye hin use karta hai)
+    try {
+      dashPlayer.setInitialMediaSettingsFor('audio', { lang: 'hin' });
+    } catch (e) {
+      log('setInitialMediaSettingsFor(hin) ignore: ' + e.message);
+    }
+    // Fallback: standard hi code
+    try {
+      dashPlayer.setInitialMediaSettingsFor('audio', { lang: 'hi' });
+    } catch (e) {
+      // ignore
+    }
+
+    dashPlayer.initialize(els.video, proxyUrl, (wasPlaying || savedTime === 0));
+
+    const forceSelectHindiAudio = () => {
+      if (loadToken !== hlsLoadToken) return;
+      let tracks = [];
+      try { tracks = dashPlayer.getTracksFor('audio') || []; } catch {}
+      dashAudioTracks = tracks;
+      if (!tracks.length) return;
+
+      const matchIdx = tracks.findIndex(t => {
+        const blob = `${t.lang || ''} ${(t.labels && t.labels[0] && t.labels[0].text) || ''} ${t.id || ''}`.toLowerCase();
+        return /hindi|hin|hi\b/.test(blob);
+      });
+
+      if (matchIdx >= 0) {
+        try {
+          dashPlayer.setCurrentTrack(tracks[matchIdx]);
+          els.streamTrackSel.value = 'dash:' + matchIdx;
+          log(`DASH Hindi audio forcefully select ho gaya (idx ${matchIdx})`);
+        } catch (e) {
+          log('setCurrentTrack fail: ' + e.message);
+        }
+      } else {
+        log('DASH: Hindi track nahi mila. Available tracks: ' +
+            JSON.stringify(tracks.map(t => ({ lang: t.lang, id: t.id }))));
+      }
+    };
+
+    const onDashReady = (source) => {
+      if (loadToken !== hlsLoadToken) return;
+
+      const checkVideoAndProceed = (retry = 0) => {
+        let videoTracks = [];
+        try { videoTracks = dashPlayer.getTracksFor('video') || []; } catch {}
+
+        if (!videoTracks.length) {
+          if (retry < 3) {
+            // Manifest abhi parse ho raha hai, 500ms wait karke dobara try karo
+            setTimeout(() => checkVideoAndProceed(retry + 1), 500);
+            return;
+          }
+          handleNoVideo(source || 'no-video');
+          return;
+        }
+
+        if (dashReadyDone) {
+          if (source === 'streamInitialized') {
+            setTimeout(forceSelectHindiAudio, 150);
+          }
+          return;
+        }
+
+        dashReadyDone = true;
+
+        try {
+          dashAudioTracks = dashPlayer.getTracksFor('audio') || [];
+        } catch {}
+        populateTrackSelectors();
+        setTimeout(forceSelectHindiAudio, 50);
+
+        if (savedTime > 0 && isFinite(els.video.duration) && savedTime < els.video.duration - 2) {
+          try { els.video.currentTime = savedTime; } catch {}
+        }
+
+        hideOverlay();
+        if (wasPlaying || savedTime === 0) {
+          try { els.video.play().catch(() => {}); } catch {}
+        }
+        scheduleStallFallback(loadToken);
+      };
+
+      checkVideoAndProceed();
+    };
+
+    dashPlayer.on('manifestLoaded', () => onDashReady('manifestLoaded'));
+    dashPlayer.on('streamInitialized', () => onDashReady('streamInitialized'));
+
+    dashPlayer.on('playbackMetaDataLoaded', () => {
+      if (loadToken !== hlsLoadToken) return;
+      setTimeout(forceSelectHindiAudio, 100);
+    });
+
+    dashPlayer.on('canPlay', () => {
+      if (loadToken !== hlsLoadToken) return;
+      let videoTracks = [];
+      try { videoTracks = dashPlayer.getTracksFor('video') || []; } catch {}
+      if (!videoTracks.length) return;
+      hideOverlay();
+    });
+
+    dashPlayer.on('error', (e) => {
+      if (loadToken !== hlsLoadToken) return;
+      const msg = (e && e.error && (e.error.message || e.error)) || 'dash error';
+      log(`DASH error: ${msg}`);
+      tryNextSubStreamOrProvider('dash-error');
+    });
+
+    return;
+  } catch (e) {
+    log('DASH init error: ' + e.message);
+    tryNextSubStreamOrProvider('dash-init-error');
+    return;
+  }
+}
+
+    // ===== HLS branch =====
+    if ((kind === 'hls' || /\.m3u8/i.test(proxyUrl)) && window.Hls && Hls.isSupported()) {
+      try {
+        hls = new Hls({
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          maxBufferSize: 60 * 1000 * 1000,
+          backBufferLength: 30,
+          enableWorker: true,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6,
+          manifestLoadingRetryDelay: 1000,
+          levelLoadingRetryDelay: 1000,
+          fragLoadingRetryDelay: 1000,
+          capLevelToPlayerSize: true
+        });
+
+        hls.loadSource(proxyUrl);
+        hls.attachMedia(els.video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (loadToken !== hlsLoadToken) return;
+
+          if (hls.audioTracks && hls.audioTracks.length > 0) {
+            hlsAudioTracks = hls.audioTracks.map((t, idx) => ({
+              name: (hlsAudioTracks[idx] && hlsAudioTracks[idx].name) || t.name || t.lang || 'Audio',
+              language: (hlsAudioTracks[idx] && hlsAudioTracks[idx].language) || t.lang || '',
+            }));
+          }
+          if (hls.subtitleTracks && hls.subtitleTracks.length > 0) {
+            hlsSubtitleTracks = hls.subtitleTracks.map((t, idx) => ({
+              name: (hlsSubtitleTracks[idx] && hlsSubtitleTracks[idx].name) || t.name || t.lang || 'Subtitle',
+              language: (hlsSubtitleTracks[idx] && hlsSubtitleTracks[idx].language) || t.lang || '',
+            }));
+          }
+
+          populateTrackSelectors();
+
+          if (savedTime > 0 && isFinite(els.video.duration) && savedTime < els.video.duration - 2) {
+            try { els.video.currentTime = savedTime; } catch {}
+          }
+
+          hideOverlay();
+          if (wasPlaying || savedTime === 0) {
+            try { els.video.play().catch(() => {}); } catch {}
+          }
+          scheduleStallFallback(loadToken);
+        });
+
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+          if (loadToken !== hlsLoadToken) return;
+          if (hls.audioTracks && hls.audioTracks.length > 0) {
+            hlsAudioTracks = hls.audioTracks.map((t, idx) => ({
+              name: (hlsAudioTracks[idx] && hlsAudioTracks[idx].name) || t.name || t.lang || 'Audio',
+              language: (hlsAudioTracks[idx] && hlsAudioTracks[idx].language) || t.lang || '',
+            }));
+            populateTrackSelectors();
+          }
+        });
+
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+          if (loadToken !== hlsLoadToken) return;
+          if (hls.subtitleTracks && hls.subtitleTracks.length > 0) {
+            hlsSubtitleTracks = hls.subtitleTracks.map((t, idx) => ({
+              name: (hlsSubtitleTracks[idx] && hlsSubtitleTracks[idx].name) || t.name || t.lang || 'Subtitle',
+              language: (hlsSubtitleTracks[idx] && hlsSubtitleTracks[idx].language) || t.lang || '',
+            }));
+            populateTrackSelectors();
+          }
+        });
+
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          if (loadToken !== hlsLoadToken) return;
+          scheduleStallFallback(loadToken);
+        });
+
+        hls.on(Hls.Events.ERROR, (ev, dataErr) => {
+          if (loadToken !== hlsLoadToken) return;
+          if (!dataErr.fatal) return;
+
+          log(`HLS fatal error: ${dataErr.type} ${dataErr.details || ''}`);
+
+          if (dataErr.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            try {
+              hls.swapAudioCodec();
+              hls.recoverMediaError();
+              return;
+            } catch (e) {
+              tryNextSubStreamOrProvider('media-fatal');
+            }
+            return;
+          }
+
+          if (dataErr.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            try {
+              hls.startLoad();
+              return;
+            } catch (e) {
+              tryNextSubStreamOrProvider('network-fatal');
+            }
+            return;
+          }
+        });
+      } catch (e) {
+        log('HLS init error: ' + e.message);
+      }
+      return;
+    }
+
+    // ===== Native MP4 / MKV fallback =====
+    els.video.src = proxyUrl;
+    els.video.addEventListener('loadedmetadata', () => {
+      if (loadToken !== hlsLoadToken) return;
+      if (savedTime > 0 && isFinite(els.video.duration) && savedTime < els.video.duration - 2) {
+        try { els.video.currentTime = savedTime; } catch {}
+      }
+      hideOverlay();
+      if (wasPlaying || savedTime === 0) {
+        try { els.video.play().catch(() => {}); } catch {}
+      }
+      scheduleStallFallback(loadToken);
+    }, { once: true });
+
+    els.video.addEventListener('error', () => {
+      if (loadToken !== hlsLoadToken) return;
+      tryNextSubStreamOrProvider('video-error');
+    }, { once: true });
+  }
+
+  function playResolvedStream(data, token) {
+    const { proxyUrl, kind, providerName, provider } = data;
+    currentResolvedData = data;
+    currentStreams = data.streams || [];
+    currentSubtitles = data.subtitles || [];
+    hlsAudioTracks = data.hlsAudioTracks || [];
+    hlsSubtitleTracks = data.hlsSubtitleTracks || [];
+
+    currentProviderId = provider;
+    lastTime = 0;
+    currentStreamIndex = 0;
+    triedStreamIndexes = new Set([0]);
+
+    setBadges(providerName, kind);
+    setStatus(`Playing via ${providerName}`);
+
+    const primary = currentStreams[0];
+    const startUrl = primary ? primary.proxyUrl : proxyUrl;
+    const startKind = primary ? (primary.kind || kind) : kind;
+    if (primary && primary.hlsAudioTracks && primary.hlsAudioTracks.length) {
+      hlsAudioTracks = primary.hlsAudioTracks;
+    }
+
+    populateTrackSelectors();
+    loadHlsOrVideo(startUrl, startKind, 0, true, hlsAudioTracks, hlsSubtitleTracks);
+  }
+
+  els.streamTrackSel.addEventListener('change', (e) => {
+    e.preventDefault();
+    const val = els.streamTrackSel.value;
+    if (!val) return;
+
+    const [type, idxStr] = val.split(':');
+    const idx = parseInt(idxStr, 10);
+
+    if (type === 'hls' && hls && hls.audioTracks && hls.audioTracks[idx]) {
+      hls.audioTrack = idx;
+      log(`Audio track switched: ${hlsAudioTracks[idx]?.name || hls.audioTracks[idx].name || idx}`);
+      return;
+    }
+
+    if (type === 'dash' && dashPlayer && dashAudioTracks[idx]) {
+      try {
+        dashPlayer.setCurrentTrack(dashAudioTracks[idx]);
+        log(`DASH audio track switched: ${idx}`);
+      } catch {}
+      return;
+    }
+
+    if (type === 'stream' && currentStreams[idx]) {
+      const s = currentStreams[idx];
+      const savedTime = els.video.currentTime || 0;
+      const wasPlaying = !els.video.paused;
+      currentStreamIndex = idx;
+      triedStreamIndexes.add(idx);
+      log(`Switching language stream: ${s.label || ('Source ' + (idx + 1))}`);
+      const nextHlsAudio = (s.hlsAudioTracks && s.hlsAudioTracks.length) ? s.hlsAudioTracks : [];
+      loadHlsOrVideo(s.proxyUrl, s.kind || currentResolvedData.kind, savedTime, wasPlaying, nextHlsAudio, []);
+    }
+  });
+
+  els.subtitleTrackSel.addEventListener('change', (e) => {
+    e.preventDefault();
+    const val = els.subtitleTrackSel.value;
+    if (val === '-1') {
+      if (hls) {
+        try { hls.subtitleTrack = -1; hls.subtitleDisplay = false; } catch {}
+      }
+      applyExternalSubtitle(-1);
+      log('Subtitles OFF');
+      return;
+    }
+
+    const [type, idxStr] = val.split(':');
+    const idx = parseInt(idxStr, 10);
+
+    if (type === 'hls' && hls && hls.subtitleTracks && hls.subtitleTracks[idx]) {
+      try {
+        hls.subtitleTrack = idx;
+        hls.subtitleDisplay = true;
+      } catch {}
+      applyExternalSubtitle(-1);
+      log(`HLS subtitle: ${hlsSubtitleTracks[idx]?.name || idx}`);
+      return;
+    }
+
+    if (type === 'ext' && currentSubtitles[idx]) {
+      if (hls) {
+        try { hls.subtitleTrack = -1; hls.subtitleDisplay = false; } catch {}
+      }
+      applyExternalSubtitle(idx);
+      log(`Subtitle loaded: ${currentSubtitles[idx].label}`);
+    }
+  });
+
+  async function startFlow(opts = {}) {
+    const { startFromProvider = null, silentReset = false } = opts;
+    const type = els.typeSel.value;
+    const id = els.idInput.value.trim();
+    const season = Math.max(1, parseInt(els.seasonInput.value || '1', 10));
+    const episode = Math.max(1, parseInt(els.episodeInput.value || '1', 10));
+    const audio = els.audioSel.value || 'hindi';
+    preferredAudio = audio;
+
+    if (!/^\d+$/.test(id)) { alert('Valid numeric ID daalo'); els.idInput.focus(); return; }
+
+    playSessionToken++;
+    const token = playSessionToken;
+    destroyPlayer();
+
+    if (!silentReset) {
+      resetAllServerStatus();
+      setBadges(null, null);
+      els.trackBar.hidden = true;
+    }
+
+    currentProviderId = null;
+    currentStreams = [];
+    currentSubtitles = [];
+    hlsAudioTracks = [];
+    hlsSubtitleTracks = [];
+    els.playBtn.disabled = true;
+    els.playBtn.textContent = 'Fetching…';
+
+    let order = PROVIDERS.slice();
+    if (startFromProvider) {
+      const idx = PROVIDERS.findIndex(p => p.id === startFromProvider);
+      if (idx > -1) order = [PROVIDERS[idx], ...PROVIDERS.filter(p => p.id !== startFromProvider)];
+    }
+
+    const total = order.length;
+    const params = new URLSearchParams({ type, id, season: String(season), episode: String(episode), audio });
+
+    for (let i = 0; i < order.length; i++) {
+      if (token !== playSessionToken) return;
+      const provider = order[i];
+      currentProviderId = provider.id;
+      setServerStatus(provider.id, 'fetching');
+
+      showOverlay({
+        title: 'Fetching Stream...',
+        serverName: provider.name,
+        sub: `Server ${i + 1} / ${total} — languages aur stream dhundh rahe hain...`,
+        spinner: true,
+        serverDot: 'fetching'
+      });
+      setStatus(`Fetching from ${provider.name}...`);
+      log(`Fetching from ${provider.name} (${i + 1}/${total})...`);
+
+      const result = await resolveFromProvider(provider, params);
+      if (token !== playSessionToken) return;
+
+      if (result.ok) {
+        const srcCount = (result.data.streams || []).length;
+        const subCount = (result.data.subtitles || []).length;
+        const audCount = (result.data.hlsAudioTracks || []).length;
+        log(`Stream found on ${provider.name}: ${result.data.kind.toUpperCase()} (${srcCount} languages/sources, ${audCount} HLS audio, ${subCount} subs)`, true);
+        setServerStatus(provider.id, 'available');
+        playResolvedStream(result.data, token);
+        els.playBtn.disabled = false;
+        els.playBtn.textContent = '▶ Play Direct';
+        return;
+      } else {
+        log(`${provider.name} failed: ${result.data?.error || 'failed'}`);
+        setServerStatus(provider.id, 'failed');
+      }
+    }
+
+    currentProviderId = null;
+    setStatus('No stream found');
+    showOverlay({ title: 'Koi Stream Nahi Mila', sub: 'Sabhi servers fail ho gaye.', spinner: false });
+    els.playBtn.disabled = false;
+    els.playBtn.textContent = '▶ Play Direct';
+  }
+
+  els.typeSel.addEventListener('change', updateTypeUI);
+  els.playBtn.addEventListener('click', (e) => { e.preventDefault(); startFlow({}); });
+  els.idInput.addEventListener('keydown', e => { if (e.key === 'Enter') startFlow({}); });
+  els.resetStatusBtn.addEventListener('click', () => { resetAllServerStatus(); log('Server status reset'); });
+
+  els.fsBtn.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else els.playerCard.requestFullscreen?.().catch(() => {});
+  });
+  document.addEventListener('fullscreenchange', () => {
+    els.fsBtn.textContent = document.fullscreenElement ? '⛶ Exit' : '⛶ Fullscreen';
+  });
+
+  els.video.addEventListener('playing', () => {
+    if (currentProviderId) {
+      lastTime = els.video.currentTime;
+      hideOverlay();
+      scheduleStallFallback(hlsLoadToken);
+    }
+  });
+  els.video.addEventListener('timeupdate', () => {
+    if (currentProviderId && els.video.currentTime > lastTime) lastTime = els.video.currentTime;
+  });
+
+  updateTypeUI();
+  renderServers();
+
+  fetch(`${BACKEND}/health`)
+    .then(r => r.json())
+    .then(j => log(j.ok ? 'Backend online ✓ (4000)' : 'Backend unhealthy'))
+    .catch(() => log('Backend offline — pehle "node server.js" chalao'));
+})();
+</script>
+</body>
+</html>
