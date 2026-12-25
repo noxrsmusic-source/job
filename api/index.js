@@ -1,5 +1,10 @@
+// Vercel / Lambda environment detect ke liye zaroori
+process.env.AWS_LAMBDA_JS_RUNTIME = process.env.AWS_LAMBDA_JS_RUNTIME || 'nodejs20.x';
+
 const express = require('express');
 const cors = require('cors');
+const os = require('os');
+const path = require('path');
 const { chromium: pwChromium } = require('playwright-core');
 const serverlessChromium = require('@sparticuz/chromium');
 const { Readable } = require('stream');
@@ -156,7 +161,7 @@ function buildCookieHeader(cookies, targetUrl) {
   return matched.map(c => `${c.name}=${c.value}`).join('; ');
 }
 
-// ===== Browser: serverless chromium =====
+// ===== Browser: serverless chromium (FIXED for Vercel / libnss3.so) =====
 let browserInstance = null;
 let browserPromise = null;
 
@@ -166,10 +171,31 @@ async function getBrowser() {
 
   browserPromise = (async () => {
     try {
+      // GPU/SwiftShader disable (memory bachata hai, video sniffing ke liye zaroori nahi)
+      serverlessChromium.setGraphicsMode = false;
+
       const execPath = await serverlessChromium.executablePath();
+      const tmp = os.tmpdir();
+
+      // @sparticuz/chromium AL2023 libs extract karta hai; unhe LD_LIBRARY_PATH me daalo
+      const libDirs = [
+        path.join(tmp, 'al2023', 'lib'),
+        path.join(tmp, 'al2023'),
+        path.join(tmp, 'lib'),
+        tmp,
+      ];
+      const ldPath = [...libDirs, process.env.LD_LIBRARY_PATH || ''].filter(Boolean).join(':');
+
+      // Process env bhi set karo taaki child processes ko mile
+      process.env.LD_LIBRARY_PATH = ldPath;
+      process.env.AWS_LAMBDA_JS_RUNTIME = process.env.AWS_LAMBDA_JS_RUNTIME || 'nodejs20.x';
+
+      // Duplicate/broken --headless args hatao, Playwright khud headless: true handle karega
+      const baseArgs = (serverlessChromium.args || []).filter(a => !String(a).startsWith('--headless'));
+
       browserInstance = await pwChromium.launch({
         args: [
-          ...serverlessChromium.args,
+          ...baseArgs,
           '--no-sandbox',
           '--disable-setuid-sandbox',
           '--disable-dev-shm-usage',
@@ -180,7 +206,13 @@ async function getBrowser() {
         ],
         executablePath: execPath,
         headless: true,
+        env: {
+          ...process.env,
+          LD_LIBRARY_PATH: ldPath,
+          HOME: tmp,
+        },
       });
+
       console.log('Browser launched: serverless chromium');
       return browserInstance;
     } finally {
