@@ -179,6 +179,7 @@
 (() => {
   'use strict';
 
+  // ⚠️ Cloudflare tunnel URL (aakhir me / nahi hona chahiye)
   const BACKEND = 'https://challenges-aid-situations-gonna.trycloudflare.com';
   const $ = s => document.querySelector(s);
 
@@ -211,19 +212,19 @@
   };
 
   const PROVIDERS = [
-  { id: 'nxsha',       name: 'Nxsha' },        // 8 languages, DASH
-  { id: 'vidrift',     name: 'VidRift' },      // HLS, fast
-  { id: 'vidnest',     name: 'VidNest' },      // works
-  { id: 'vidsrcbuzz',  name: 'VidSrc.buzz' },  // HLS
-  { id: 'moviepire',   name: 'MoviePire' },    // MP4
-  { id: 'zxcstream',   name: 'ZXCStream' },    // failing
-  { id: 'vidbolt',     name: 'VidBolt' },      // failing
-  { id: 'embedmaster', name: 'EmbedMaster' },  // failing
-  { id: 'bingeapi',    name: 'BingeAPI' },     // failing
-  { id: 'apiplayer',   name: 'APIPlayer' },    // failing
-  { id: 'vidsrcsh',    name: 'VidSrc.sh' },    // failing
-  { id: 'vidlux',      name: 'VidLux' },       // failing
-];
+    { id: 'nxsha',       name: 'Nxsha' },
+    { id: 'vidrift',     name: 'VidRift' },
+    { id: 'vidnest',     name: 'VidNest' },
+    { id: 'vidsrcbuzz',  name: 'VidSrc.buzz' },
+    { id: 'moviepire',   name: 'MoviePire' },
+    { id: 'zxcstream',   name: 'ZXCStream' },
+    { id: 'vidbolt',     name: 'VidBolt' },
+    { id: 'embedmaster', name: 'EmbedMaster' },
+    { id: 'bingeapi',    name: 'BingeAPI' },
+    { id: 'apiplayer',   name: 'APIPlayer' },
+    { id: 'vidsrcsh',    name: 'VidSrc.sh' },
+    { id: 'vidlux',      name: 'VidLux' },
+  ];
 
   const TYPE_META = {
     movie:       { label: 'TMDB Movie ID',   ph: '27205' },
@@ -380,6 +381,7 @@
     else showOverlay({ title: 'Stream Stalled', sub: 'Koi aur server available nahi mila', spinner: false });
   }
 
+  // 60 sec watchdog (mobile + tunnel ke liye)
   function scheduleStallFallback(loadToken) {
     if (stallTimer) clearTimeout(stallTimer);
     stallTimer = setTimeout(() => {
@@ -401,16 +403,21 @@
       }
 
       tryNextSubStreamOrProvider('watchdog-stall');
-    }, 30000);
+    }, 60000);
   }
 
   async function resolveFromProvider(provider, params) {
     const url = `${BACKEND}/api/resolve?${params.toString()}&provider=${encodeURIComponent(provider.id)}`;
     fetchAbortCtrl = new AbortController();
-    const abortTimer = setTimeout(() => { try { fetchAbortCtrl.abort(); } catch {} }, 38000);
+    const abortTimer = setTimeout(() => { try { fetchAbortCtrl.abort(); } catch {} }, 55000);
     try {
       const res = await fetch(url, { signal: fetchAbortCtrl.signal, cache: 'no-store' });
       clearTimeout(abortTimer);
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        const txt = await res.text().catch(() => '');
+        return { ok: false, data: { ok: false, error: `Server error (${res.status}) ${txt.slice(0, 60)}` } };
+      }
       const data = await res.json().catch(() => ({ ok: false, error: 'Invalid JSON' }));
       return { ok: res.ok && data.ok === true, data };
     } catch (e) {
@@ -498,20 +505,14 @@
       });
       if (matchIdx >= 0) {
         try {
-          const track = dashAudioTracks[matchIdx];
-          dashPlayer.setCurrentTrack(track);
+          dashPlayer.setCurrentTrack(dashAudioTracks[matchIdx]);
           els.streamTrackSel.value = 'dash:' + matchIdx;
         } catch {}
       } else if (currentStreams.length > 0) {
         els.streamTrackSel.value = 'stream:' + currentStreamIndex;
       }
     } else if (currentStreams.length > 0) {
-      const hindiIdx = currentStreams.findIndex(s => {
-        const lbl = (s.label || '').toLowerCase();
-        return (/hindi|castvid/i.test(lbl)) && !/tamil/i.test(lbl);
-      });
-      const selIdx = hindiIdx >= 0 ? hindiIdx : currentStreamIndex;
-      els.streamTrackSel.value = 'stream:' + selIdx;
+      els.streamTrackSel.value = 'stream:' + currentStreamIndex;
     }
 
     els.subtitleTrackSel.innerHTML = '<option value="-1">Off</option>';
@@ -587,139 +588,131 @@
     });
 
     // ===== DASH branch =====
-// ===== DASH branch =====
-if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
-  let dashReadyDone = false;
-  let dashNoVideoTriggered = false;
+    if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
+      let dashReadyDone = false;
+      let dashNoVideoTriggered = false;
 
-  const handleNoVideo = (why) => {
-    if (dashNoVideoTriggered) return;
-    dashNoVideoTriggered = true;
-    log(`DASH: video track sach me nahi hai (${why}), next source try kar rahe hain...`);
-    try { if (dashPlayer) { dashPlayer.reset(); dashPlayer = null; } } catch {}
-    tryNextSubStreamOrProvider('no-video-track');
-  };
-
-  try {
-    dashPlayer = dashjs.MediaPlayer().create();
-
-    // Pehle hin try karo (Nxsha Hindi ke liye hin use karta hai)
-    try {
-      dashPlayer.setInitialMediaSettingsFor('audio', { lang: 'hin' });
-    } catch (e) {
-      log('setInitialMediaSettingsFor(hin) ignore: ' + e.message);
-    }
-    // Fallback: standard hi code
-    try {
-      dashPlayer.setInitialMediaSettingsFor('audio', { lang: 'hi' });
-    } catch (e) {
-      // ignore
-    }
-
-    dashPlayer.initialize(els.video, proxyUrl, (wasPlaying || savedTime === 0));
-
-    const forceSelectHindiAudio = () => {
-      if (loadToken !== hlsLoadToken) return;
-      let tracks = [];
-      try { tracks = dashPlayer.getTracksFor('audio') || []; } catch {}
-      dashAudioTracks = tracks;
-      if (!tracks.length) return;
-
-      const matchIdx = tracks.findIndex(t => {
-        const blob = `${t.lang || ''} ${(t.labels && t.labels[0] && t.labels[0].text) || ''} ${t.id || ''}`.toLowerCase();
-        return /hindi|hin|hi\b/.test(blob);
-      });
-
-      if (matchIdx >= 0) {
-        try {
-          dashPlayer.setCurrentTrack(tracks[matchIdx]);
-          els.streamTrackSel.value = 'dash:' + matchIdx;
-          log(`DASH Hindi audio forcefully select ho gaya (idx ${matchIdx})`);
-        } catch (e) {
-          log('setCurrentTrack fail: ' + e.message);
-        }
-      } else {
-        log('DASH: Hindi track nahi mila. Available tracks: ' +
-            JSON.stringify(tracks.map(t => ({ lang: t.lang, id: t.id }))));
-      }
-    };
-
-    const onDashReady = (source) => {
-      if (loadToken !== hlsLoadToken) return;
-
-      const checkVideoAndProceed = (retry = 0) => {
-        let videoTracks = [];
-        try { videoTracks = dashPlayer.getTracksFor('video') || []; } catch {}
-
-        if (!videoTracks.length) {
-          if (retry < 3) {
-            // Manifest abhi parse ho raha hai, 500ms wait karke dobara try karo
-            setTimeout(() => checkVideoAndProceed(retry + 1), 500);
-            return;
-          }
-          handleNoVideo(source || 'no-video');
-          return;
-        }
-
-        if (dashReadyDone) {
-          if (source === 'streamInitialized') {
-            setTimeout(forceSelectHindiAudio, 150);
-          }
-          return;
-        }
-
-        dashReadyDone = true;
-
-        try {
-          dashAudioTracks = dashPlayer.getTracksFor('audio') || [];
-        } catch {}
-        populateTrackSelectors();
-        setTimeout(forceSelectHindiAudio, 50);
-
-        if (savedTime > 0 && isFinite(els.video.duration) && savedTime < els.video.duration - 2) {
-          try { els.video.currentTime = savedTime; } catch {}
-        }
-
-        hideOverlay();
-        if (wasPlaying || savedTime === 0) {
-          try { els.video.play().catch(() => {}); } catch {}
-        }
-        scheduleStallFallback(loadToken);
+      const handleNoVideo = (why) => {
+        if (loadToken !== hlsLoadToken) return;
+        if (dashNoVideoTriggered) return;
+        dashNoVideoTriggered = true;
+        log(`DASH: video track sach me nahi hai (${why}), next source try kar rahe hain...`);
+        try { if (dashPlayer) { dashPlayer.reset(); dashPlayer = null; } } catch {}
+        tryNextSubStreamOrProvider('no-video-track');
       };
 
-      checkVideoAndProceed();
-    };
+      try {
+        dashPlayer = dashjs.MediaPlayer().create();
 
-    dashPlayer.on('manifestLoaded', () => onDashReady('manifestLoaded'));
-    dashPlayer.on('streamInitialized', () => onDashReady('streamInitialized'));
+        try {
+          dashPlayer.setInitialMediaSettingsFor('audio', { lang: 'hin' });
+        } catch (e) {}
+        try {
+          dashPlayer.setInitialMediaSettingsFor('audio', { lang: 'hi' });
+        } catch (e) {}
 
-    dashPlayer.on('playbackMetaDataLoaded', () => {
-      if (loadToken !== hlsLoadToken) return;
-      setTimeout(forceSelectHindiAudio, 100);
-    });
+        dashPlayer.initialize(els.video, proxyUrl, (wasPlaying || savedTime === 0));
 
-    dashPlayer.on('canPlay', () => {
-      if (loadToken !== hlsLoadToken) return;
-      let videoTracks = [];
-      try { videoTracks = dashPlayer.getTracksFor('video') || []; } catch {}
-      if (!videoTracks.length) return;
-      hideOverlay();
-    });
+        const forceSelectHindiAudio = () => {
+          if (loadToken !== hlsLoadToken) return;
+          if (!dashPlayer) return;
+          let tracks = [];
+          try { tracks = dashPlayer.getTracksFor('audio') || []; } catch {}
+          dashAudioTracks = tracks;
+          if (!tracks.length) return;
 
-    dashPlayer.on('error', (e) => {
-      if (loadToken !== hlsLoadToken) return;
-      const msg = (e && e.error && (e.error.message || e.error)) || 'dash error';
-      log(`DASH error: ${msg}`);
-      tryNextSubStreamOrProvider('dash-error');
-    });
+          const matchIdx = tracks.findIndex(t => {
+            const blob = `${t.lang || ''} ${(t.labels && t.labels[0] && t.labels[0].text) || ''} ${t.id || ''}`.toLowerCase();
+            return /hindi|hin|hi\b/.test(blob);
+          });
 
-    return;
-  } catch (e) {
-    log('DASH init error: ' + e.message);
-    tryNextSubStreamOrProvider('dash-init-error');
-    return;
-  }
-}
+          if (matchIdx >= 0) {
+            try {
+              dashPlayer.setCurrentTrack(tracks[matchIdx]);
+              els.streamTrackSel.value = 'dash:' + matchIdx;
+              log(`DASH Hindi audio forcefully select ho gaya (idx ${matchIdx})`);
+            } catch (e) {}
+          } else {
+            log('DASH: Hindi audio track nahi mila, default chalega.');
+          }
+        };
+
+        const onDashReady = (source) => {
+          if (loadToken !== hlsLoadToken) return;
+
+          const checkVideoAndProceed = (retry = 0) => {
+            if (loadToken !== hlsLoadToken) return;
+            let videoTracks = [];
+            try { videoTracks = dashPlayer ? (dashPlayer.getTracksFor('video') || []) : []; } catch {}
+
+            if (!videoTracks.length) {
+              if (retry < 4) {
+                setTimeout(() => checkVideoAndProceed(retry + 1), 500);
+                return;
+              }
+              handleNoVideo(source || 'no-video');
+              return;
+            }
+
+            if (dashReadyDone) {
+              if (source === 'streamInitialized') {
+                setTimeout(forceSelectHindiAudio, 150);
+              }
+              return;
+            }
+
+            dashReadyDone = true;
+
+            try {
+              dashAudioTracks = dashPlayer.getTracksFor('audio') || [];
+            } catch {}
+            populateTrackSelectors();
+            setTimeout(forceSelectHindiAudio, 50);
+
+            if (savedTime > 0 && isFinite(els.video.duration) && savedTime < els.video.duration - 2) {
+              try { els.video.currentTime = savedTime; } catch {}
+            }
+
+            hideOverlay();
+            if (wasPlaying || savedTime === 0) {
+              try { els.video.play().catch(() => {}); } catch {}
+            }
+            scheduleStallFallback(loadToken);
+          };
+
+          checkVideoAndProceed();
+        };
+
+        dashPlayer.on('manifestLoaded', () => onDashReady('manifestLoaded'));
+        dashPlayer.on('streamInitialized', () => onDashReady('streamInitialized'));
+
+        dashPlayer.on('playbackMetaDataLoaded', () => {
+          if (loadToken !== hlsLoadToken) return;
+          setTimeout(forceSelectHindiAudio, 100);
+        });
+
+        dashPlayer.on('canPlay', () => {
+          if (loadToken !== hlsLoadToken) return;
+          let videoTracks = [];
+          try { videoTracks = dashPlayer ? (dashPlayer.getTracksFor('video') || []) : []; } catch {}
+          if (!videoTracks.length) return;
+          hideOverlay();
+        });
+
+        dashPlayer.on('error', (e) => {
+          if (loadToken !== hlsLoadToken) return;
+          const msg = (e && e.error && (e.error.message || e.error)) || 'dash error';
+          log(`DASH error: ${msg}`);
+          tryNextSubStreamOrProvider('dash-error');
+        });
+
+        return;
+      } catch (e) {
+        log('DASH init error: ' + e.message);
+        tryNextSubStreamOrProvider('dash-init-error');
+        return;
+      }
+    }
 
     // ===== HLS branch =====
     if ((kind === 'hls' || /\.m3u8/i.test(proxyUrl)) && window.Hls && Hls.isSupported()) {
@@ -730,12 +723,12 @@ if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
           maxBufferSize: 60 * 1000 * 1000,
           backBufferLength: 30,
           enableWorker: true,
-          manifestLoadingMaxRetry: 4,
-          levelLoadingMaxRetry: 4,
-          fragLoadingMaxRetry: 6,
-          manifestLoadingRetryDelay: 1000,
-          levelLoadingRetryDelay: 1000,
-          fragLoadingRetryDelay: 1000,
+          manifestLoadingMaxRetry: 10,
+          levelLoadingMaxRetry: 10,
+          fragLoadingMaxRetry: 15,
+          manifestLoadingRetryDelay: 2000,
+          levelLoadingRetryDelay: 2000,
+          fragLoadingRetryDelay: 2000,
           capLevelToPlayerSize: true
         });
 
@@ -816,12 +809,13 @@ if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
           }
 
           if (dataErr.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            try {
-              hls.startLoad();
-              return;
-            } catch (e) {
-              tryNextSubStreamOrProvider('network-fatal');
-            }
+            log('HLS network error, 2s baad retry...');
+            setTimeout(() => {
+              if (loadToken !== hlsLoadToken || !hls) return;
+              try { hls.startLoad(); } catch (e) {
+                tryNextSubStreamOrProvider('network-fatal');
+              }
+            }, 2000);
             return;
           }
         });
@@ -861,13 +855,25 @@ if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
 
     currentProviderId = provider;
     lastTime = 0;
-    currentStreamIndex = 0;
-    triedStreamIndexes = new Set([0]);
+
+    // Hindi / CastVid sub-stream pehle select karo, warna Source 1
+    let hindiIdx = -1;
+    for (let i = 0; i < currentStreams.length; i++) {
+      const s = currentStreams[i];
+      const blob = `${s.label || ''} ${s.language || ''}`.toLowerCase();
+      if (/(hindi|\bhin\b|castvid)/i.test(blob) && !/tamil/i.test(blob)) {
+        hindiIdx = i;
+        break;
+      }
+    }
+    const startIdx = hindiIdx >= 0 ? hindiIdx : 0;
+    currentStreamIndex = startIdx;
+    triedStreamIndexes = new Set([startIdx]);
 
     setBadges(providerName, kind);
     setStatus(`Playing via ${providerName}`);
 
-    const primary = currentStreams[0];
+    const primary = currentStreams[startIdx];
     const startUrl = primary ? primary.proxyUrl : proxyUrl;
     const startKind = primary ? (primary.kind || kind) : kind;
     if (primary && primary.hlsAudioTracks && primary.hlsAudioTracks.length) {
@@ -1055,8 +1061,8 @@ if ((kind === 'dash' || /\.mpd(\?|$)/i.test(proxyUrl)) && window.dashjs) {
 
   fetch(`${BACKEND}/health`)
     .then(r => r.json())
-    .then(j => log(j.ok ? 'Backend online ✓ (4000)' : 'Backend unhealthy'))
-    .catch(() => log('Backend offline — pehle "node server.js" chalao'));
+    .then(j => log(j.ok ? 'Backend online ✓' : 'Backend unhealthy'))
+    .catch(() => log('Backend offline — Termux me "node server.js" aur cloudflared check karo'));
 })();
 </script>
 </body>
