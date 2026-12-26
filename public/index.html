@@ -179,8 +179,8 @@
 (() => {
   'use strict';
 
-  // ⚠️ Cloudflare tunnel URL (aakhir me / nahi hona chahiye)
-  const BACKEND = 'https://booth-acquisitions-damages-tomatoes.trycloudflare.com';
+  // ⚠️ Cloudflare tunnel URL (aakhir me / nahi hona chahiye). Tunnel restart ho to yahan naya URL daalo.
+  const BACKEND = 'https://challenges-aid-situations-gonna.trycloudflare.com';
   const $ = s => document.querySelector(s);
 
   const els = {
@@ -211,12 +211,13 @@
     logBox: $('#logBox'),
   };
 
+  // H.264/HLS wale pehle, Nxsha (HEVC/DASH) baad me
   const PROVIDERS = [
-    { id: 'nxsha',       name: 'Nxsha' },
     { id: 'vidrift',     name: 'VidRift' },
     { id: 'vidnest',     name: 'VidNest' },
     { id: 'vidsrcbuzz',  name: 'VidSrc.buzz' },
     { id: 'moviepire',   name: 'MoviePire' },
+    { id: 'nxsha',       name: 'Nxsha' },
     { id: 'zxcstream',   name: 'ZXCStream' },
     { id: 'vidbolt',     name: 'VidBolt' },
     { id: 'embedmaster', name: 'EmbedMaster' },
@@ -248,6 +249,7 @@
   let playSessionToken = 0;
   let hlsLoadToken = 0;
   let stallTimer = null;
+  let stallRetryCount = 0;
   let fetchAbortCtrl = null;
   let lastTime = 0;
   let preferredAudio = 'hindi';
@@ -346,6 +348,7 @@
 
   function destroyPlayer() {
     if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+    stallRetryCount = 0;
     if (fetchAbortCtrl) { try { fetchAbortCtrl.abort(); } catch {} fetchAbortCtrl = null; }
     stopHls();
     stopDash();
@@ -381,8 +384,8 @@
     else showOverlay({ title: 'Stream Stalled', sub: 'Koi aur server available nahi mila', spinner: false });
   }
 
-  // 60 sec watchdog (mobile + tunnel ke liye)
-  function scheduleStallFallback(loadToken) {
+  // 90s watchdog; stall pe pehle HLS reload (2 retries), phir provider switch
+  function scheduleStallFallback(loadToken, delayMs = 90000) {
     if (stallTimer) clearTimeout(stallTimer);
     stallTimer = setTimeout(() => {
       if (loadToken !== hlsLoadToken) return;
@@ -402,8 +405,16 @@
         return;
       }
 
+      if (hls && stallRetryCount < 2) {
+        stallRetryCount++;
+        log(`Stall detected — HLS reload try (${stallRetryCount}/2)...`);
+        try { hls.startLoad(); } catch {}
+        scheduleStallFallback(loadToken, 30000);
+        return;
+      }
+
       tryNextSubStreamOrProvider('watchdog-stall');
-    }, 60000);
+    }, delayMs);
   }
 
   async function resolveFromProvider(provider, params) {
@@ -566,6 +577,7 @@
     stopHls();
     stopDash();
     if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+    stallRetryCount = 0;
     lastTime = 0;
     dashAudioTracks = [];
 
@@ -723,13 +735,33 @@
           maxBufferSize: 60 * 1000 * 1000,
           backBufferLength: 30,
           enableWorker: true,
-          manifestLoadingMaxRetry: 10,
-          levelLoadingMaxRetry: 10,
-          fragLoadingMaxRetry: 15,
-          manifestLoadingRetryDelay: 2000,
-          levelLoadingRetryDelay: 2000,
-          fragLoadingRetryDelay: 2000,
-          capLevelToPlayerSize: true
+          capLevelToPlayerSize: true,
+
+          // Cloudflare tunnel / slow mobile network ke liye naye LoadPolicy timeouts
+          manifestLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 30000,
+              maxLoadTimeMs: 60000,
+              timeoutRetry: { maxNumRetry: 4, retryDelayMs: 2000, maxRetryDelayMs: 10000 },
+              errorRetry: { maxNumRetry: 6, retryDelayMs: 2000, maxRetryDelayMs: 10000 }
+            }
+          },
+          playlistLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 30000,
+              maxLoadTimeMs: 60000,
+              timeoutRetry: { maxNumRetry: 4, retryDelayMs: 2000, maxRetryDelayMs: 10000 },
+              errorRetry: { maxNumRetry: 6, retryDelayMs: 2000, maxRetryDelayMs: 10000 }
+            }
+          },
+          fragLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 30000,
+              maxLoadTimeMs: 180000,
+              timeoutRetry: { maxNumRetry: 4, retryDelayMs: 2000, maxRetryDelayMs: 10000 },
+              errorRetry: { maxNumRetry: 6, retryDelayMs: 2000, maxRetryDelayMs: 10000 }
+            }
+          }
         });
 
         hls.loadSource(proxyUrl);
